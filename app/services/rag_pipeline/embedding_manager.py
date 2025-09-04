@@ -27,13 +27,18 @@ class EmbeddingConfig:
 
 @dataclass
 class EmbeddedChunk:
-    """A document chunk with its embedding"""
+    """
+    A document chunk with its embedding and vector storage information.
+    Contains all metadata needed for database synchronization.
+    """
     chunk_id: str
     content: str
     embedding: List[float]
     embedding_model: str
     preprocessing_applied: str
     metadata: Dict[str, Any]
+    collection_name: Optional[str] = None  # Set by vector store during upsert
+    point_id: Optional[str] = None  # Set by vector store during upsert
 
 
 class AdaptiveEmbeddingManager:
@@ -143,17 +148,22 @@ class AdaptiveEmbeddingManager:
         return embedded_chunks
     
     def _select_embedding_config(self, chunk: Dict[str, Any]) -> EmbeddingConfig:
-        """Select optimal embedding configuration based on chunk characteristics"""
-        
+        """
+        Select optimal embedding configuration based on chunk characteristics.
+        Handles all document types from document sync service classification.
+        """
+
         content = chunk["content"]
         metadata = chunk.get("metadata", {})
-        content_type = metadata.get("type", "unknown")
-        
-        # Determine content density
+        # Check both 'type' and 'document_type' fields for compatibility
+        content_type = metadata.get("document_type", metadata.get("type", "unknown"))
+
+        # Determine content density for additional optimization
         content_density = self._analyze_content_density(content)
-        
+
         # High-precision embedding for critical factual content
-        if content_density == "factual_dense" or content_type in ["course_catalog", "fee_structure"]:
+        if (content_density == "factual_dense" or
+            content_type in ["course_catalog", "fee_structure", "course_requirements"]):
             return EmbeddingConfig(
                 model=self.embedding_model,
                 preprocessing="factual_enhancement",
@@ -161,9 +171,20 @@ class AdaptiveEmbeddingManager:
                 normalize=True,
                 batch_size=32
             )
-        
+
+        # Placement and career data embedding
+        elif content_type in ["placement_data"]:
+            return EmbeddingConfig(
+                model=self.embedding_model,
+                preprocessing="factual_enhancement",
+                instruction_prefix="Represent this placement and career data for precise retrieval: ",
+                normalize=True,
+                batch_size=32
+            )
+
         # Optimized embedding for narrative content
-        elif content_density == "narrative" or content_type in ["instructor_profiles", "success_stories"]:
+        elif (content_density == "narrative" or
+              content_type in ["instructor_profiles", "success_stories"]):
             return EmbeddingConfig(
                 model=self.embedding_model,
                 preprocessing="narrative_optimization",
@@ -171,9 +192,10 @@ class AdaptiveEmbeddingManager:
                 normalize=True,
                 batch_size=32
             )
-        
+
         # Policy and procedure embedding
-        elif content_density == "policy" or content_type in ["assessment_policies", "support_guidelines"]:
+        elif (content_density == "policy" or
+              content_type in ["assessment_policies", "support_guidelines"]):
             return EmbeddingConfig(
                 model=self.embedding_model,
                 preprocessing="policy_enhancement",

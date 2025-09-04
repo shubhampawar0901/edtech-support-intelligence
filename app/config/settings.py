@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     ENABLE_METRICS: bool = True
     METRICS_PORT: int = 8001
 
+    # Conversation Analysis Configuration
+    USE_CONVERSATION_ANALYSIS: bool = False
+    CONVERSATION_ANALYSIS_FALLBACK: bool = True
+
     class Config:
         env_file = ".env"
         extra = "allow"  # Allow extra fields from .env

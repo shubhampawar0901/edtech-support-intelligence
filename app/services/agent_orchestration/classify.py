@@ -2,15 +2,16 @@ from app.services.classification_models import classify_category, classify_prior
 from app.db.models.emails import Email
 from app.db.models.email_analysis import InboundEmailAnalysis, OutboundEmailAnalysis
 from app.db.session import SessionLocal
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import asyncio
 import re
-from typing import Tuple, Optional
+from typing import Tuple, Optional, List, Dict, Any
 
 # Import RAG components
 from app.services.core.pipeline_orchestrator import PipelineOrchestrator
 from app.api.models.request_models import SupportVerificationRequest, VerificationLevel
+from app.services.rag_pipeline.conversation_thread_analyzer import ConversationThreadAnalyzer
 
 # Import Alert components
 from app.services.alerts.alert_service import AlertService, AlertConfiguration
@@ -30,7 +31,7 @@ async def classify_email(email_id: str, from_email: str, thread_id: str, subject
         is_inbound: True if inbound (inbox), False if outbound (sent)
         thread_context: Full email thread context for outbound processing
     """
-    # 🔍 DETAILED LOGGING: Function entry
+    # DETAILED LOGGING: Function entry
     logger.info(f"🎯 CLASSIFY_EMAIL STARTED")
     logger.info(f"   Email ID: {email_id}")
     logger.info(f"   From: {from_email}")
@@ -43,8 +44,8 @@ async def classify_email(email_id: str, from_email: str, thread_id: str, subject
 
     db = SessionLocal()
     try:
-        # 🔍 DETAILED LOGGING: Database operations
-        logger.info(f"   📊 Creating email record in database...")
+        # DETAILED LOGGING: Database operations
+        logger.info(f"    Creating email record in database...")
 
         # Create email record with subject and body
         email = Email(
@@ -58,8 +59,8 @@ async def classify_email(email_id: str, from_email: str, thread_id: str, subject
         db.add(email)
         db.flush()  # Get the email ID
 
-        logger.info(f"   ✅ Email record created with ID: {email.id}")
-        logger.info(f"   📋 Email record details:")
+        logger.info(f"    Email record created with ID: {email.id}")
+        logger.info(f"    Email record details:")
         logger.info(f"      - email_identifier: {email.email_identifier}")
         logger.info(f"      - is_inbound: {email.is_inbound}")
         logger.info(f"      - thread_id: {email.thread_id}")
@@ -68,19 +69,20 @@ async def classify_email(email_id: str, from_email: str, thread_id: str, subject
         logger.info(f"      - created_at: {email.created_at}")
         
         if is_inbound:
-            # 🔍 DETAILED LOGGING: Inbound processing
-            logger.info(f"   📥 PROCESSING INBOUND EMAIL (Customer → Support)")
+            # DETAILED LOGGING: Inbound processing
+            logger.info(f"    PROCESSING INBOUND EMAIL (Customer → Support)")
             logger.info(f"      This will trigger spam/priority/issue classification")
             await _process_inbound_email(db, email, from_email, subject, body)
-            logger.info(f"   ✅ INBOUND EMAIL PROCESSING COMPLETED")
+            logger.info(f"    INBOUND EMAIL PROCESSING COMPLETED")
         else:
-            # 🔍 DETAILED LOGGING: Outbound processing
-            logger.info(f"   📤 PROCESSING OUTBOUND EMAIL (Support → Customer)")
+            # DETAILED LOGGING: Outbound processing
+            logger.info(f"    PROCESSING OUTBOUND EMAIL (Support → Customer)")
             logger.info(f"      This will trigger RAG verification pipeline")
-            # Outbound email processing (sent) with RAG verification
-            # Use await since we're now in an async function
+
+            # Outbound email processing with enhanced conversation analysis
             await _process_outbound_email(db, email, from_email, subject, body, thread_context)
-            logger.info(f"   ✅ OUTBOUND EMAIL PROCESSING COMPLETED")
+
+            logger.info(f"    OUTBOUND EMAIL PROCESSING COMPLETED")
         
         db.commit()
         logger.info(f"Successfully classified and stored email {email_id}")
@@ -94,25 +96,20 @@ async def classify_email(email_id: str, from_email: str, thread_id: str, subject
 
 async def _process_inbound_email(db, email, from_email: str, subject: str, body: str):
     """Process inbound email according to flow.md logic."""
-    # 🔍 DETAILED LOGGING: Inbound processing start
-    logger.info(f"   📥 _PROCESS_INBOUND_EMAIL STARTED")
-    logger.info(f"      Email ID: {email.email_identifier}")
-    logger.info(f"      From: {from_email}")
-    logger.info(f"      Subject: {subject}")
-    logger.info(f"      Body: {body[:200]}{'...' if len(body) > 200 else ''}")
+    # DETAILED LOGGING: Inbound processing start
 
     email_text = f"{subject} {body}"
     logger.info(f"      Combined text length: {len(email_text)} characters")
 
     # Step 1: Spam classification
-    logger.info(f"      🔍 STEP 1: Spam classification")
+    logger.info(f"      STEP 1: Spam classification")
     spam_result = classify_category(email_text)
     email_type = spam_result.get("category", "query")  # Default to query if classification fails
     logger.info(f"         Spam result: {spam_result}")
     logger.info(f"         Email type: {email_type}")
 
     if email_type == "spam":
-        logger.info(f"         ❌ EMAIL CLASSIFIED AS SPAM - Creating spam record")
+        logger.info(f"          EMAIL CLASSIFIED AS SPAM - Creating spam record")
         # Create analysis record for spam emails too
         inbound_analysis = InboundEmailAnalysis(
             email_id=email.email_identifier,
@@ -125,19 +122,19 @@ async def _process_inbound_email(db, email, from_email: str, subject: str, body:
         )
         db.add(inbound_analysis)
         db.commit()
-        logger.info(f"         ✅ Spam email {email.email_identifier} stored in inbound_email_analysis")
-        logger.info(f"   📥 _PROCESS_INBOUND_EMAIL COMPLETED (SPAM)")
+        logger.info(f"          Spam email {email.email_identifier} stored in inbound_email_analysis")
+        logger.info(f"    _PROCESS_INBOUND_EMAIL COMPLETED (SPAM)")
         return
 
     # Step 2: Priority classification (only for non-spam)
-    logger.info(f"      🔍 STEP 2: Priority classification")
+    logger.info(f"      STEP 2: Priority classification")
     priority_result = classify_priority(email_text)
     priority = priority_result.get("priority", "medium")  # Default to medium
     logger.info(f"         Priority result: {priority_result}")
     logger.info(f"         Priority: {priority}")
 
     # Step 3: Issue classification for category
-    logger.info(f"      🔍 STEP 3: Issue classification")
+    logger.info(f"      STEP 3: Issue classification")
     issue_result = await classify_issue(email_text)
     category = issue_result if issue_result else "others"  # Use issue classification directly
     logger.info(f"         Issue result: {issue_result}")
@@ -157,18 +154,6 @@ async def _process_inbound_email(db, email, from_email: str, subject: str, body:
 
     db.add(inbound_analysis)
     db.commit()
-
-    logger.info(f"         ✅ INBOUND ANALYSIS STORED:")
-    logger.info(f"            - email_id: {inbound_analysis.email_id}")
-    logger.info(f"            - from_email: {inbound_analysis.from_email}")
-    logger.info(f"            - type: {inbound_analysis.type}")
-    logger.info(f"            - priority: {inbound_analysis.priority}")
-    logger.info(f"            - category: {inbound_analysis.category}")
-    logger.info(f"            - responded: {inbound_analysis.responded}")
-    logger.info(f"            - created_at: {inbound_analysis.created_at}")
-
-    logger.info(f"   📥 _PROCESS_INBOUND_EMAIL COMPLETED (NON-SPAM)")
-    logger.info(f"      Final classification: {email_type}, priority: {priority}, category: {category}")
 
     # ALERT TRIGGER: Schedule SLA monitoring for non-spam emails
     if email_type != "spam":
@@ -190,17 +175,6 @@ async def _process_inbound_email(db, email, from_email: str, subject: str, body:
 
         except Exception as e:
             logger.error(f"Failed to schedule SLA monitoring for email {email.email_identifier}: {e}")
-
-
-
-
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
-# SHUBHAM CHECK THIS
 
 async def _process_outbound_email(db, email, from_email: str, subject: str, body: str, thread_context: str = None):
     """
@@ -262,36 +236,40 @@ async def _extract_thread_context(thread_context: str, subject: str, body: str) 
         Tuple of (customer_query, conversation_context)
     """
     try:
+        # Initialize conversation analyzer
+        analyzer = ConversationThreadAnalyzer()
+
         if not thread_context:
-            # If no thread context, use subject as customer query
             customer_query = subject or "General inquiry"
             conversation_context = ""
             logger.info("No thread context provided, using subject as customer query")
             return customer_query, conversation_context
 
-        # Parse thread and sort chronologically
+        # Parse thread and sort chronologically (existing logic)
         emails_in_thread = _parse_email_thread_chronologically(thread_context)
 
         if len(emails_in_thread) >= 2:
-            # CORRECTED LOGIC:
-            # Second-to-last email is the customer query (what we're responding to)
-            customer_query = emails_in_thread[-2].get('body', subject)
+            # Extract basic customer query (second-to-last email)
+            basic_customer_query = emails_in_thread[-2].get('body', subject)
 
             # All messages before the customer query as context
-            context_messages = emails_in_thread[:-2]  # Exclude last 2 (our response + customer query)
+            context_messages = emails_in_thread[:-2]
             conversation_context = _format_conversation_context(context_messages)
 
-            logger.info(f"Thread has {len(emails_in_thread)} messages")
-            logger.info(f"Customer query (2nd-to-last): {customer_query[:100]}...")
-            logger.info(f"Context messages: {len(context_messages)}")
+            # Enhance customer query using conversation analysis
+            enhanced_customer_query = await analyzer.enhance_customer_query(
+                basic_customer_query,
+                thread_context
+            )
+
+            logger.info(f"Enhanced customer query with conversation analysis")
+            return enhanced_customer_query, conversation_context
 
         elif len(emails_in_thread) == 1:
-            # Single email in thread - use subject as query
             customer_query = subject or "General inquiry"
             conversation_context = ""
             logger.info("Single email in thread, using subject as customer query")
         else:
-            # No emails parsed, fallback to subject
             customer_query = subject or "General inquiry"
             conversation_context = ""
             logger.warning("No emails parsed from thread context")
@@ -299,8 +277,8 @@ async def _extract_thread_context(thread_context: str, subject: str, body: str) 
         return customer_query, conversation_context
 
     except Exception as e:
-        logger.error(f"Error extracting thread context: {str(e)}")
-        # Fallback to subject
+        logger.error(f"Error in thread context analysis: {str(e)}")
+        # Fallback to basic extraction
         return subject or "General inquiry", ""
 
 

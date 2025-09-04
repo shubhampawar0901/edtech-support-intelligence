@@ -40,7 +40,8 @@ class ConnectionManager:
         
         results = {
             "database": False,
-            "vector_store": False
+            "vector_store": False,
+            "google_drive_webhook": False
         }
         
         # Initialize MySQL Database
@@ -54,8 +55,23 @@ class ConnectionManager:
             results["vector_store"] = await self._initialize_vector_store()
         except Exception as e:
             logger.error(f"❌ Vector store initialization failed: {e}")
-        
-        self.connections_initialized = all(results.values())
+
+        # Initialize Google Drive Webhook
+        try:
+            results["google_drive_webhook"] = await self._initialize_google_drive_webhook()
+        except Exception as e:
+            logger.error(f"❌ Google Drive webhook initialization failed: {e}")
+
+        # Start Google Drive Webhook Scheduler
+        try:
+            self._start_webhook_scheduler()
+            logger.info("✅ Google Drive webhook scheduler started")
+        except Exception as e:
+            logger.error(f"❌ Google Drive webhook scheduler failed to start: {e}")
+
+        # Only require database and vector store for core functionality
+        core_connections = ["database", "vector_store"]
+        self.connections_initialized = all(results[key] for key in core_connections)
         
         if self.connections_initialized:
             logger.info("✅ All production connections initialized successfully")
@@ -134,7 +150,42 @@ class ConnectionManager:
         except Exception as e:
             logger.error(f"❌ Qdrant connection failed: {e}")
             return False
-    
+
+    async def _initialize_google_drive_webhook(self) -> bool:
+        """Initialize Google Drive webhook subscription"""
+        logger.info("📡 Initializing Google Drive webhook...")
+
+        try:
+            # Import here to avoid circular imports
+            from app.services.rag_pipeline.google_drive.webhook_manager import webhook_manager
+
+            # Initialize webhook manager and ensure webhook is active
+            success = await webhook_manager.initialize()
+
+            if success:
+                logger.info("✅ Google Drive webhook initialized successfully")
+                return True
+            else:
+                logger.warning("⚠️ Google Drive webhook initialization failed")
+                return False
+
+        except Exception as e:
+            logger.error(f"❌ Google Drive webhook initialization failed: {e}")
+            return False
+
+    def _start_webhook_scheduler(self):
+        """Start the Google Drive webhook scheduler"""
+        try:
+            # Import here to avoid circular imports
+            from app.services.rag_pipeline.google_drive.webhook_scheduler import webhook_scheduler
+
+            # Start the scheduler
+            webhook_scheduler.start_scheduler()
+
+        except Exception as e:
+            logger.error(f"❌ Failed to start webhook scheduler: {e}")
+            raise
+
     async def health_check(self) -> Dict[str, Any]:
         """
         Perform health checks on all connections.
@@ -285,6 +336,14 @@ async def lifespan_manager(app):
         logger.info("🚨 Alert scheduler stopped successfully")
     except Exception as e:
         logger.error(f"❌ Failed to stop alert scheduler: {str(e)}")
+
+    # Stop webhook scheduler
+    try:
+        from app.services.rag_pipeline.google_drive.webhook_scheduler import webhook_scheduler
+        webhook_scheduler.stop_scheduler()
+        logger.info("📡 Webhook scheduler stopped successfully")
+    except Exception as e:
+        logger.error(f"❌ Failed to stop webhook scheduler: {str(e)}")
 
     await connection_manager.close_connections()
 

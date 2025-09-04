@@ -230,7 +230,7 @@ def process_gmail_history(start_history_id: str) -> None:
                     # Get full message details
                     message_details = get_message_details(message_id)
                     if message_details:
-                        log.info(f"📨 NEW EMAIL: {message_details['subject']} from {message_details['sender']}")
+                        log.info(f"NEW EMAIL: {message_details['subject']} from {message_details['sender']}")
                         
                         # TODO: Add your email processing logic here
                         process_new_email(message_details)
@@ -239,7 +239,7 @@ def process_gmail_history(start_history_id: str) -> None:
             if 'messagesDeleted' in change:
                 for msg_deleted in change['messagesDeleted']:
                     message_id = msg_deleted['message']['id']
-                    log.info(f"🗑️ EMAIL DELETED: {message_id}")
+                    log.info(f"EMAIL DELETED: {message_id}")
                     
     except Exception as e:
         log.error(f"Failed to process Gmail history: {e}")
@@ -251,7 +251,7 @@ def process_new_email(email_data: Dict[str, Any]) -> None:
     Args:
         email_data: Parsed email data with sender, recipient, subject, etc.
     """
-    log.info(f"🚀 Processing new email: {email_data['subject']}")
+    log.info(f"Processing new email: {email_data['subject']}")
     
     # TODO: Replace with your actual processing logic
     # Examples:
@@ -261,4 +261,4 @@ def process_new_email(email_data: Dict[str, Any]) -> None:
     # - Update database
     # - Trigger workflows
     
-    print(f"✅ Email processed: {email_data['subject']} from {email_data['sender']} to {email_data['recipient']}")
+    print(f"Email processed: {email_data['subject']} from {email_data['sender']} to {email_data['recipient']}")

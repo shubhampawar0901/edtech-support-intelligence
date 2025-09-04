@@ -7,6 +7,7 @@ import asyncio
 import logging
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass
+from datetime import datetime, timezone
 try:
     from qdrant_client import AsyncQdrantClient
     from qdrant_client.models import (
@@ -78,24 +79,31 @@ class AdvancedVectorStoreManager:
             try:
                 # Check if using Qdrant Cloud (has API key and HTTPS)
                 if settings.VECTOR_STORE_API_KEY and getattr(settings, 'VECTOR_STORE_USE_HTTPS', True):
-                    # Qdrant Cloud configuration
+                    # Qdrant Cloud configuration - don't include port for cloud URLs
+                    logger.info(f"Attempting to connect to Qdrant Cloud at {settings.VECTOR_STORE_HOST}")
                     self.client = AsyncQdrantClient(
-                        url=f"https://{settings.VECTOR_STORE_HOST}:{settings.VECTOR_STORE_PORT}",
-                        api_key=settings.VECTOR_STORE_API_KEY
+                        url=f"https://{settings.VECTOR_STORE_HOST}",
+                        api_key=settings.VECTOR_STORE_API_KEY,
+                        timeout=30  # 30 second timeout
                     )
-                    logger.info(f"Connected to Qdrant Cloud at {settings.VECTOR_STORE_HOST}")
+                    logger.info(f"✅ Connected to Qdrant Cloud at {settings.VECTOR_STORE_HOST}")
                 else:
                     # Local Qdrant configuration
+                    logger.info(f"Attempting to connect to local Qdrant at {settings.VECTOR_STORE_HOST}:{settings.VECTOR_STORE_PORT}")
                     self.client = AsyncQdrantClient(
                         host=settings.VECTOR_STORE_HOST,
                         port=settings.VECTOR_STORE_PORT,
-                        api_key=settings.VECTOR_STORE_API_KEY
+                        api_key=settings.VECTOR_STORE_API_KEY,
+                        timeout=30  # 30 second timeout
                     )
-                    logger.info(f"Connected to local Qdrant at {settings.VECTOR_STORE_HOST}:{settings.VECTOR_STORE_PORT}")
+                    logger.info(f"✅ Connected to local Qdrant at {settings.VECTOR_STORE_HOST}:{settings.VECTOR_STORE_PORT}")
             except Exception as e:
-                logger.warning(f"Failed to connect to Qdrant, using memory store: {str(e)}")
+                logger.error(f"❌ Failed to connect to Qdrant: {str(e)}")
+                logger.error(f"Error type: {type(e).__name__}")
+                logger.warning("🔄 Falling back to memory vector store")
                 self.use_memory_store = True
-                self.client = MemoryVectorStore()
+                # Use singleton instance to maintain data across requests
+                self.client = MemoryVectorStore()  # This will return the singleton instance
 
         self.collections = self._setup_collections()
         self.initialized = False
@@ -120,7 +128,7 @@ class AdvancedVectorStoreManager:
                 },
                 content_types=["course_catalog", "fee_structure", "placement_data"],
                 optimization_target="precision",
-                metadata_indexes=["document_type", "last_updated", "content_density", "contains_numbers"]
+                metadata_indexes=["document_type", "last_updated", "content_density", "contains_numbers", "cleanup_tag", "google_drive_id"]
             ),
             
             # Fast retrieval for guidelines and policies
@@ -136,7 +144,7 @@ class AdvancedVectorStoreManager:
                 },
                 content_types=["assessment_policies", "support_guidelines", "procedures"],
                 optimization_target="speed",
-                metadata_indexes=["document_type", "policy_type", "compliance_level"]
+                metadata_indexes=["document_type", "policy_type", "compliance_level", "cleanup_tag", "google_drive_id"]
             ),
             
             # Contextual knowledge and narratives
@@ -152,7 +160,7 @@ class AdvancedVectorStoreManager:
                 },
                 content_types=["instructor_profiles", "success_stories", "general_info"],
                 optimization_target="balanced",
-                metadata_indexes=["document_type", "content_category", "narrative_type"]
+                metadata_indexes=["document_type", "content_category", "narrative_type", "cleanup_tag", "google_drive_id"]
             )
         }
     
@@ -168,8 +176,10 @@ class AdvancedVectorStoreManager:
                 # Memory store initialization
                 await self.client.initialize()
             else:
-                # Qdrant initialization
+                # Qdrant initialization - test connection first
+                logger.info("🔍 Testing Qdrant connection...")
                 existing_collections = await self.client.get_collections()
+                logger.info(f"✅ Qdrant connection successful! Found {len(existing_collections.collections)} collections")
                 existing_names = {col.name for col in existing_collections.collections}
 
                 # Create missing collections
@@ -246,7 +256,7 @@ class AdvancedVectorStoreManager:
                     collection_chunks[collection] = []
                 collection_chunks[collection].append(chunk)
 
-            # Upsert to each collection
+            # Upsert to each collection and populate chunk metadata
             upsert_counts = {}
             for collection_name, chunk_list in collection_chunks.items():
                 try:
@@ -256,6 +266,11 @@ class AdvancedVectorStoreManager:
                         collection_name=collection_name,
                         points=points
                     )
+
+                    # Populate collection_name and point_id in embedded chunks for database storage
+                    for i, chunk in enumerate(chunk_list):
+                        chunk.collection_name = collection_name
+                        chunk.point_id = points[i].id if hasattr(points[i], 'id') else chunk.chunk_id
 
                     upsert_counts[collection_name] = len(chunk_list)
                     logger.info(f"Upserted {len(chunk_list)} chunks to {collection_name}")
@@ -294,14 +309,27 @@ class AdvancedVectorStoreManager:
             # Store original chunk_id in payload for reference
             point_id = str(uuid.uuid4())
 
-            # Prepare payload with metadata
+            # Prepare payload with enhanced metadata for self-sufficient cleanup
             payload = {
                 "content": chunk.content,
                 "embedding_model": chunk.embedding_model,
                 "preprocessing_applied": chunk.preprocessing_applied,
-                "original_chunk_id": chunk.chunk_id,  # Store original ID for reference
+                "original_chunk_id": chunk.chunk_id,
                 **chunk.metadata
             }
+
+            # Add essential cleanup and tracking metadata
+            document_id = chunk.metadata.get("document_id", "unknown")
+            google_drive_id = chunk.metadata.get("google_drive_id", "unknown")
+
+            payload.update({
+                "cleanup_tag": f"doc_{document_id}",
+                "google_drive_id": google_drive_id,
+                "document_name": chunk.metadata.get("document_name", "unknown"),
+                "chunk_index": chunk.metadata.get("chunk_index", 0),
+                "created_at": chunk.metadata.get("created_at", datetime.now(timezone.utc).isoformat()),
+                "sync_version": chunk.metadata.get("version", 1)
+            })
 
             points.append(PointStruct(
                 id=point_id,
@@ -494,6 +522,255 @@ class AdvancedVectorStoreManager:
                 return [col.name for col in collections.collections]
         except Exception as e:
             logger.error(f"Failed to list collections: {str(e)}")
+            return []
+
+    async def delete_document_chunks(self, document_id: str) -> Dict[str, int]:
+        """
+        Delete all chunks belonging to a specific document from vector database.
+
+        Args:
+            document_id: Internal document ID to delete chunks for
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        await self.initialize()
+
+        logger.info(f"Deleting chunks for document: {document_id}")
+
+        if self.use_memory_store:
+            return await self.client.delete_document_chunks(document_id)
+        else:
+            # Use Qdrant deletion with metadata filter
+            deletion_counts = {}
+
+            for collection_name in self.collections.keys():
+                try:
+                    # Create filter for document_id
+                    filter_condition = {
+                        "must": [
+                            {
+                                "key": "document_id",
+                                "match": {"value": document_id}
+                            }
+                        ]
+                    }
+
+                    # Delete points matching the filter
+                    result = await self.client.delete(
+                        collection_name=collection_name,
+                        points_selector={"filter": filter_condition}
+                    )
+
+                    # Count deleted points (this is approximate since Qdrant doesn't return exact count)
+                    deletion_counts[collection_name] = 1 if result else 0
+                    logger.info(f"Deleted chunks for document {document_id} from {collection_name}")
+
+                except Exception as e:
+                    logger.error(f"Failed to delete from {collection_name}: {str(e)}")
+                    deletion_counts[collection_name] = 0
+
+            return deletion_counts
+
+    async def delete_chunks_by_ids(self, chunk_ids: List[str]) -> Dict[str, int]:
+        """
+        Delete specific chunks by their chunk IDs from vector database.
+
+        Args:
+            chunk_ids: List of chunk IDs to delete
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        await self.initialize()
+
+        logger.info(f"Deleting {len(chunk_ids)} chunks by IDs")
+
+        if self.use_memory_store:
+            return await self.client.delete_chunks_by_ids(chunk_ids)
+        else:
+            # Use Qdrant deletion with metadata filter
+            deletion_counts = {}
+
+            for collection_name in self.collections.keys():
+                try:
+                    # Create filter for chunk IDs (using original_chunk_id stored in payload)
+                    filter_condition = {
+                        "should": [
+                            {
+                                "key": "original_chunk_id",
+                                "match": {"value": chunk_id}
+                            }
+                            for chunk_id in chunk_ids
+                        ]
+                    }
+
+                    # Delete points matching the filter
+                    result = await self.client.delete(
+                        collection_name=collection_name,
+                        points_selector={"filter": filter_condition}
+                    )
+
+                    deletion_counts[collection_name] = len(chunk_ids) if result else 0
+                    logger.info(f"Deleted {len(chunk_ids)} chunks from {collection_name}")
+
+                except Exception as e:
+                    logger.error(f"Failed to delete chunks from {collection_name}: {str(e)}")
+                    deletion_counts[collection_name] = 0
+
+            return deletion_counts
+
+    async def delete_chunks_by_metadata(self, metadata_filters: Dict[str, Any]) -> Dict[str, int]:
+        """
+        Delete chunks matching specific metadata criteria.
+
+        Args:
+            metadata_filters: Dictionary of metadata key-value pairs to match
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        await self.initialize()
+
+        logger.info(f"Deleting chunks by metadata filters: {metadata_filters}")
+
+        if self.use_memory_store:
+            return await self.client.delete_chunks_by_metadata(metadata_filters)
+        else:
+            # Use Qdrant deletion with metadata filter
+            deletion_counts = {}
+
+            for collection_name in self.collections.keys():
+                try:
+                    # Create filter conditions for each metadata field
+                    filter_conditions = []
+                    for key, value in metadata_filters.items():
+                        filter_conditions.append({
+                            "key": key,
+                            "match": {"value": value}
+                        })
+
+                    filter_condition = {"must": filter_conditions}
+
+                    # Delete points matching the filter
+                    result = await self.client.delete(
+                        collection_name=collection_name,
+                        points_selector={"filter": filter_condition}
+                    )
+
+                    deletion_counts[collection_name] = 1 if result else 0
+                    logger.info(f"Deleted chunks with metadata {metadata_filters} from {collection_name}")
+
+                except Exception as e:
+                    logger.error(f"Failed to delete from {collection_name}: {str(e)}")
+                    deletion_counts[collection_name] = 0
+
+            return deletion_counts
+
+    async def delete_points(self, collection_name: str, point_ids: List[str]) -> bool:
+        """
+        Delete specific points from a collection by their IDs.
+        Used for precise cleanup during document updates and deletions.
+
+        Args:
+            collection_name: Name of the collection
+            point_ids: List of point IDs to delete
+
+        Returns:
+            True if deletion was successful, False otherwise
+        """
+        await self.initialize()
+
+        if not point_ids:
+            logger.warning("No point IDs provided for deletion")
+            return True
+
+        try:
+            if self.use_memory_store:
+                # Use memory store deletion
+                return await self.client.delete_points(collection_name, point_ids)
+            else:
+                # Use Qdrant deletion by point IDs
+                result = await self.client.delete(
+                    collection_name=collection_name,
+                    points_selector=point_ids
+                )
+
+                logger.info(f"Deleted {len(point_ids)} points from collection {collection_name}")
+                return result is not None
+
+        except Exception as e:
+            logger.error(f"Failed to delete points from {collection_name}: {str(e)}")
+            return False
+
+    async def delete_document_chunks(self, document_id: str, google_drive_id: str) -> Dict[str, int]:
+        """
+        Delete all chunks for a document using metadata filters.
+        This is the preferred method as it doesn't require MySQL chunk tracking.
+
+        Args:
+            document_id: Internal document ID
+            google_drive_id: Google Drive file ID
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        await self.initialize()
+
+        deletion_counts = {}
+        cleanup_tag = f"doc_{document_id}"
+
+        try:
+            if self.use_memory_store:
+                # Use memory store filter-based deletion
+                return await self.client.delete_by_filter(cleanup_tag, google_drive_id)
+            else:
+                # Use Qdrant filter-based deletion across all collections
+                collections = await self._get_active_collections()
+
+                for collection_name in collections:
+                    try:
+                        # Delete using cleanup_tag filter
+                        result = await self.client.delete(
+                            collection_name=collection_name,
+                            points_selector=Filter(
+                                must=[
+                                    FieldCondition(
+                                        key="cleanup_tag",
+                                        match=MatchValue(value=cleanup_tag)
+                                    )
+                                ]
+                            )
+                        )
+
+                        # Count deleted points (Qdrant doesn't return count directly)
+                        # We'll estimate based on successful operation
+                        if result:
+                            deletion_counts[collection_name] = "success"
+                            logger.info(f"Deleted chunks with cleanup_tag '{cleanup_tag}' from {collection_name}")
+                        else:
+                            deletion_counts[collection_name] = 0
+
+                    except Exception as e:
+                        logger.error(f"Failed to delete from {collection_name}: {str(e)}")
+                        deletion_counts[collection_name] = 0
+
+                return deletion_counts
+
+        except Exception as e:
+            logger.error(f"Failed to delete document chunks for {document_id}: {str(e)}")
+            return {}
+
+    async def _get_active_collections(self) -> List[str]:
+        """Get list of active collection names"""
+        try:
+            if self.use_memory_store:
+                return list(self.client.collections.keys())
+            else:
+                collections_response = await self.client.get_collections()
+                return [col.name for col in collections_response.collections]
+        except Exception as e:
+            logger.error(f"Failed to get active collections: {str(e)}")
             return []
 
     async def close(self):

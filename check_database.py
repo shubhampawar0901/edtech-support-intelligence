@@ -41,7 +41,7 @@ def check_database():
         
         # Check outbound analysis table
         outbound_analyses = db.query(OutboundEmailAnalysis).order_by(OutboundEmailAnalysis.created_at.desc()).limit(5).all()
-        print(f"\n📤 OUTBOUND EMAIL ANALYSIS TABLE ({len(outbound_analyses)} recent records):")
+        print(f"\n OUTBOUND EMAIL ANALYSIS TABLE ({len(outbound_analyses)} recent records):")
         for analysis in outbound_analyses:
             print(f"   - Email ID: {analysis.email_id}")
             print(f"     Factual Accuracy: {analysis.factual_accuracy}")
@@ -51,7 +51,7 @@ def check_database():
             print(f"     Created: {analysis.created_at}")
             print()
         
-        print("✅ Database check completed!")
+        print("Database check completed!")
         
     finally:
         db.close()

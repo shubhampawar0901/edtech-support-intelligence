@@ -36,14 +36,26 @@ class MemoryVectorStore:
     """
     In-memory vector store for testing and development.
     Provides basic vector similarity search without external dependencies.
+    Uses singleton pattern to maintain data across requests.
     """
-    
+
+    _instance = None
+    _initialized = False
+
+    def __new__(cls):
+        """Singleton pattern to ensure only one instance exists"""
+        if cls._instance is None:
+            cls._instance = super(MemoryVectorStore, cls).__new__(cls)
+            cls._instance.collections = {}  # collection_name -> {points: [], metadata: {}}
+            cls._instance.initialized = False
+            logger.info("Memory vector store singleton created")
+        return cls._instance
+
     def __init__(self):
-        """Initialize the memory vector store"""
-        self.collections = {}  # collection_name -> {points: [], metadata: {}}
-        self.initialized = False
-        
-        logger.info("Memory vector store initialized")
+        """Initialize the memory vector store (only once due to singleton)"""
+        if not self._initialized:
+            logger.info("Memory vector store initialized")
+            self._initialized = True
     
     async def initialize(self):
         """Initialize collections"""
@@ -85,10 +97,13 @@ class MemoryVectorStore:
         for chunk in chunks:
             # Determine target collection
             collection = self._determine_target_collection(chunk)
-            
+
+            # Generate point ID if not provided
+            point_id = chunk.chunk_id or str(uuid.uuid4())
+
             # Create point
             point = {
-                "id": chunk.chunk_id or str(uuid.uuid4()),
+                "id": point_id,
                 "vector": np.array(chunk.embedding),
                 "payload": {
                     "content": chunk.content,
@@ -97,19 +112,23 @@ class MemoryVectorStore:
                     **chunk.metadata
                 }
             }
-            
+
             # Add to collection
             if collection not in self.collections:
                 self.collections[collection] = {"points": [], "metadata": {}}
-            
+
             # Remove existing point with same ID
             self.collections[collection]["points"] = [
                 p for p in self.collections[collection]["points"] if p["id"] != point["id"]
             ]
-            
+
             # Add new point
             self.collections[collection]["points"].append(point)
-            
+
+            # Populate collection_name and point_id in embedded chunk for database storage
+            chunk.collection_name = collection
+            chunk.point_id = point_id
+
             # Update count
             upsert_counts[collection] = upsert_counts.get(collection, 0) + 1
         
@@ -267,7 +286,190 @@ class MemoryVectorStore:
             logger.info(f"Deleted collection: {collection_name}")
             return True
         return False
-    
+
+    async def delete_document_chunks(self, document_id: str) -> Dict[str, int]:
+        """
+        Delete all chunks belonging to a specific document.
+
+        Args:
+            document_id: Internal document ID to delete chunks for
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        deletion_counts = {}
+
+        for collection_name, collection_data in self.collections.items():
+            initial_count = len(collection_data["points"])
+
+            # Filter out points with matching document_id
+            collection_data["points"] = [
+                point for point in collection_data["points"]
+                if point["payload"].get("document_id") != document_id
+            ]
+
+            deleted_count = initial_count - len(collection_data["points"])
+            deletion_counts[collection_name] = deleted_count
+
+            if deleted_count > 0:
+                logger.info(f"Deleted {deleted_count} chunks for document {document_id} from {collection_name}")
+
+        return deletion_counts
+
+    async def delete_chunks_by_ids(self, chunk_ids: List[str]) -> Dict[str, int]:
+        """
+        Delete specific chunks by their chunk IDs.
+
+        Args:
+            chunk_ids: List of chunk IDs to delete
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        chunk_ids_set = set(chunk_ids)
+        deletion_counts = {}
+
+        for collection_name, collection_data in self.collections.items():
+            initial_count = len(collection_data["points"])
+
+            # Filter out points with matching chunk IDs
+            collection_data["points"] = [
+                point for point in collection_data["points"]
+                if point["id"] not in chunk_ids_set
+            ]
+
+            deleted_count = initial_count - len(collection_data["points"])
+            deletion_counts[collection_name] = deleted_count
+
+            if deleted_count > 0:
+                logger.info(f"Deleted {deleted_count} chunks by IDs from {collection_name}")
+
+        return deletion_counts
+
+    async def delete_chunks_by_metadata(self, metadata_filters: Dict[str, Any]) -> Dict[str, int]:
+        """
+        Delete chunks matching specific metadata criteria.
+
+        Args:
+            metadata_filters: Dictionary of metadata key-value pairs to match
+
+        Returns:
+            Dictionary with collection names and count of chunks deleted
+        """
+        deletion_counts = {}
+
+        for collection_name, collection_data in self.collections.items():
+            initial_count = len(collection_data["points"])
+
+            # Filter out points with matching metadata
+            filtered_points = []
+            for point in collection_data["points"]:
+                matches = True
+                for key, value in metadata_filters.items():
+                    if point["payload"].get(key) != value:
+                        matches = False
+                        break
+
+                if not matches:
+                    filtered_points.append(point)
+
+            collection_data["points"] = filtered_points
+            deleted_count = initial_count - len(collection_data["points"])
+            deletion_counts[collection_name] = deleted_count
+
+            if deleted_count > 0:
+                logger.info(f"Deleted {deleted_count} chunks by metadata from {collection_name}")
+
+        return deletion_counts
+
+    async def delete_points(self, collection_name: str, point_ids: List[str]) -> bool:
+        """
+        Delete specific points from a collection by their IDs.
+
+        Args:
+            collection_name: Name of the collection
+            point_ids: List of point IDs to delete
+
+        Returns:
+            True if deletion was successful, False otherwise
+        """
+        if collection_name not in self.collections:
+            logger.warning(f"Collection {collection_name} not found for point deletion")
+            return True
+
+        if not point_ids:
+            logger.warning("No point IDs provided for deletion")
+            return True
+
+        try:
+            collection_data = self.collections[collection_name]
+            initial_count = len(collection_data["points"])
+
+            # Filter out points with matching IDs
+            collection_data["points"] = [
+                point for point in collection_data["points"]
+                if point["id"] not in point_ids
+            ]
+
+            deleted_count = initial_count - len(collection_data["points"])
+
+            if deleted_count > 0:
+                logger.info(f"Deleted {deleted_count} points from memory collection {collection_name}")
+
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to delete points from memory collection {collection_name}: {str(e)}")
+            return False
+
+    async def delete_by_filter(self, cleanup_tag: str, google_drive_id: str) -> Dict[str, int]:
+        """
+        Delete points from all collections based on metadata filters.
+
+        Args:
+            cleanup_tag: Cleanup tag to match (e.g., "doc_abc123")
+            google_drive_id: Google Drive file ID to match
+
+        Returns:
+            Dictionary with collection names and count of points deleted
+        """
+        deletion_counts = {}
+
+        try:
+            logger.info(f"🔍 Searching for chunks to delete with cleanup_tag='{cleanup_tag}' or google_drive_id='{google_drive_id}'")
+
+            for collection_name, collection_data in self.collections.items():
+                initial_count = len(collection_data["points"])
+                logger.info(f"   Collection '{collection_name}': {initial_count} total chunks")
+
+                # Debug: Show sample metadata from first few points
+                for i, point in enumerate(collection_data["points"][:3]):
+                    payload = point.get("payload", {})
+                    logger.info(f"   Sample chunk {i+1} metadata: cleanup_tag='{payload.get('cleanup_tag')}', google_drive_id='{payload.get('google_drive_id')}', document_id='{payload.get('document_id')}'")
+
+                # Filter out points matching the criteria
+                collection_data["points"] = [
+                    point for point in collection_data["points"]
+                    if not (
+                        point["payload"].get("cleanup_tag") == cleanup_tag or
+                        point["payload"].get("google_drive_id") == google_drive_id
+                    )
+                ]
+
+                deleted_count = initial_count - len(collection_data["points"])
+                deletion_counts[collection_name] = deleted_count
+
+                if deleted_count > 0:
+                    logger.info(f"✅ Deleted {deleted_count} points from memory collection {collection_name}")
+                else:
+                    logger.warning(f"⚠️ No points deleted from collection {collection_name}")
+
+            return deletion_counts
+
+        except Exception as e:
+            logger.error(f"Failed to delete by filter: {str(e)}")
+            return {}
+
     async def close(self):
         """Close the vector store connection"""
         logger.info("Memory vector store closed")

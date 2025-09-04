@@ -39,7 +39,43 @@ class DocumentProcessor:
         """Initialize all components"""
         await self.vector_store.initialize()
         logger.info("Document processor ready")
-    
+
+    def _convert_chunk_to_dict(self, chunk, document_metadata=None) -> Dict[str, Any]:
+        """Safely convert DocumentChunk to dictionary format with cleanup metadata"""
+        metadata = chunk.metadata
+
+        # Base chunk metadata
+        chunk_dict = {
+            "chunk_id": getattr(metadata, 'chunk_id', f"chunk_{abs(hash(chunk.content)) % 100000000}"),
+            "content": chunk.content,
+            "metadata": {
+                "document_id": getattr(metadata, 'document_id', 'unknown'),
+                "document_type": getattr(metadata, 'document_type', 'general'),
+                "chunk_index": getattr(metadata, 'chunk_index', 0),
+                "total_chunks": getattr(metadata, 'total_chunks', 1),
+                "content_density": getattr(metadata, 'content_density', 'medium'),
+                "chunk_type": getattr(metadata, 'chunk_type', 'general'),
+                "section_title": getattr(metadata, 'section_title', None),
+                "section_type": getattr(metadata, 'section_type', None),
+                "contains_numbers": getattr(metadata, 'contains_numbers', False),
+                "contains_dates": getattr(metadata, 'contains_dates', False),
+                "word_count": getattr(metadata, 'word_count', len(chunk.content.split())),
+                "char_count": getattr(metadata, 'char_count', len(chunk.content)),
+                "created_at": getattr(metadata, 'created_at', datetime.utcnow().isoformat())
+            }
+        }
+
+        # Add document metadata for cleanup if provided
+        if document_metadata:
+            chunk_dict["metadata"].update(document_metadata)
+
+            # Ensure cleanup metadata is present
+            document_id = document_metadata.get("document_id", chunk_dict["metadata"]["document_id"])
+            if document_id and document_id != 'unknown':
+                chunk_dict["metadata"]["cleanup_tag"] = f"doc_{document_id}"
+
+        return chunk_dict
+
     async def process_all_documents(self) -> Dict[str, Any]:
         """
         Process all documents in the data folder.
@@ -103,7 +139,97 @@ class DocumentProcessor:
         
         logger.info(f"Document processing complete: {processing_stats}")
         return processing_stats
-    
+
+    async def process_document_with_metadata(self, file_path: Path, google_drive_id: str,
+                                           document_name: str, version: int = 1) -> Dict[str, Any]:
+        """
+        Process a document with Google Drive metadata for proper cleanup tracking.
+
+        Args:
+            file_path: Path to the document file
+            google_drive_id: Google Drive file ID
+            document_name: Original document name
+            version: Document version number
+
+        Returns:
+            Processing result with enhanced metadata
+        """
+        logger.info(f"Processing document with metadata: {document_name}")
+
+        try:
+            # Read document content
+            with open(file_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+
+            if not content.strip():
+                return {"success": False, "error": "Empty document"}
+
+            # Generate document ID and metadata
+            document_id = self._generate_document_id(file_path)
+            document_type = self._classify_document_type(file_path.name, content)
+
+            # Enhanced metadata for vector database cleanup
+            document_metadata = {
+                "file_path": str(file_path),
+                "file_name": file_path.name,
+                "document_type": document_type,
+                "file_size": len(content),
+                "last_modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat(),
+                "processed_at": datetime.utcnow().isoformat(),
+                # Essential metadata for cleanup
+                "document_id": document_id,
+                "google_drive_id": google_drive_id,
+                "document_name": document_name,
+                "version": version
+            }
+
+            # Step 1: Adaptive Chunking
+            chunks = await self.chunker.chunk_document(
+                content=content,
+                document_id=document_id,
+                document_type=document_type,
+                metadata=document_metadata
+            )
+
+            if not chunks:
+                return {"success": False, "error": "No chunks created"}
+
+            # Step 2: Convert chunks to dictionary format for embedding manager
+            chunk_dicts = []
+            for chunk in chunks:
+                chunk_dict = self._convert_chunk_to_dict(chunk, document_metadata)
+                chunk_dicts.append(chunk_dict)
+
+            # Step 3: Generate Embeddings
+            embedded_chunks = await self.embedding_manager.embed_chunks(chunk_dicts)
+
+            if not embedded_chunks:
+                return {"success": False, "error": "No embeddings created"}
+
+            # Step 4: Store in Vector Database
+            upsert_results = await self.vector_store.upsert_chunks(embedded_chunks)
+
+            # Track processed document
+            self.processed_documents[document_id] = {
+                "file_path": str(file_path),
+                "document_type": document_type,
+                "chunks_count": len(chunks),
+                "processed_at": datetime.utcnow().isoformat()
+            }
+
+            return {
+                "success": True,
+                "document_id": document_id,
+                "document_type": document_type,
+                "chunks_created": len(chunks),
+                "embeddings_created": len(embedded_chunks),
+                "collections_updated": upsert_results
+            }
+
+        except Exception as e:
+            logger.error(f"Failed to process document {document_name}: {str(e)}")
+            return {"success": False, "error": str(e)}
+
     async def process_single_document(self, file_path: Path) -> Dict[str, Any]:
         """
         Process a single document through the complete pipeline.
@@ -153,21 +279,32 @@ class DocumentProcessor:
             # Step 2: Generate Embeddings
             chunk_data = []
             for chunk in chunks:
-                chunk_data.append({
-                    "chunk_id": chunk.metadata.chunk_id,
-                    "content": chunk.content,
-                    "metadata": {
-                        **chunk.metadata.__dict__,
-                        **document_metadata
-                    }
-                })
+                chunk_dict = self._convert_chunk_to_dict(chunk, document_metadata)
+                chunk_data.append(chunk_dict)
             
             embedded_chunks = await self.embedding_manager.embed_chunks(chunk_data)
             logger.info(f"Generated {len(embedded_chunks)} embeddings for {file_path.name}")
             
             # Step 3: Store in Vector Database
             upsert_results = await self.vector_store.upsert_chunks(embedded_chunks)
-            
+
+            # Prepare detailed chunk information for database storage
+            chunk_details = []
+            for i, embedded_chunk in enumerate(embedded_chunks):
+                chunk_details.append({
+                    "chunk_id": embedded_chunk.chunk_id,
+                    "chunk_index": i,
+                    "content": embedded_chunk.content,
+                    "content_preview": embedded_chunk.content[:500] if embedded_chunk.content else "",
+                    "content_hash": hashlib.sha256(embedded_chunk.content.encode('utf-8')).hexdigest() if embedded_chunk.content else None,
+                    "chunk_size": len(embedded_chunk.content) if embedded_chunk.content else 0,
+                    "vector_collection": embedded_chunk.collection_name,
+                    "vector_point_id": embedded_chunk.point_id,
+                    "embedding_model": embedded_chunk.embedding_model,
+                    "chunk_type": embedded_chunk.metadata.get("chunk_type", "general"),
+                    "content_density": embedded_chunk.metadata.get("content_density", "mixed")
+                })
+
             # Track processed document
             self.processed_documents[document_id] = {
                 "file_path": str(file_path),
@@ -175,14 +312,15 @@ class DocumentProcessor:
                 "chunks_count": len(chunks),
                 "processed_at": datetime.utcnow().isoformat()
             }
-            
+
             return {
                 "success": True,
                 "document_id": document_id,
                 "document_type": document_type,
                 "chunks_created": len(chunks),
                 "embeddings_created": len(embedded_chunks),
-                "collections_updated": upsert_results
+                "collections_updated": upsert_results,
+                "chunk_details": chunk_details  # Add detailed chunk information
             }
             
         except Exception as e:

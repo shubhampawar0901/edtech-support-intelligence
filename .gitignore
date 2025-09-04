@@ -39,6 +39,10 @@ client_secret.json
 *.key
 *.pem
 
+# Google API Credentials (entire app/env folder)
+app/env/
+!app/env-examples/
+
 # State Files
 state.json
 
@@ -51,6 +55,7 @@ state.json
 htmlcov/
 test_*.py
 *_test.py
+tests/
 tests/temp/
 tests/output/
 tests/logs/
@@ -65,12 +70,25 @@ build/
 .cline/
 .cursor/
 
-# Documentation files (except README.md)
+# Documentation files (except essential ones)
 *.md
 !README.md
+!DEPLOYMENT.md
 !CHANGELOG.md
 !CONTRIBUTING.md
 !LICENSE.md
+!PRODUCTION_STRUCTURE.md
+
+# Development tools and scripts (moved to dev-tools/)
+dev-tools/
+*_test.py
+*_check.py
+*_debug.py
+monitor_*.py
+test_*.py
+simple_*.py
+targeted_*.py
+final_*.py
 
 # Temporary files and scripts
 temp/
@@ -80,8 +98,37 @@ debug/
 *.tmp
 *.temp
 
+# Development databases
+app.db
+sql_app.db
+*.sqlite
+*.sqlite3
+
+# Development docker compose
+docker-compose.yml
+!docker-compose.prod.yml
+
 # Analysis and report files
 *_ANALYSIS.md
 *_ISSUES.md
 *_REPORT.md
 *_SUMMARY.md
+
+# Configuration state files
+config/state.json
+state.json
+
+# Development data folders (keep structure but ignore content)
+data/
+!data/.gitkeep
+
+# Documentation folders (development only)
+docs/
+
+# Lock files (keep requirements.txt and requirements.prod.txt only)
+uv.lock
+poetry.lock
+Pipfile.lock
+
+# Python project files (development)
+pyproject.toml

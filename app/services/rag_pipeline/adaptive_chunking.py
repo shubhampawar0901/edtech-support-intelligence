@@ -30,6 +30,8 @@ class ChunkMetadata:
     word_count: int
     char_count: int
     created_at: str
+    chunk_type: str = 'general'
+    section_type: Optional[str] = None
 
 
 @dataclass
@@ -471,5 +473,7 @@ class AdaptiveChunker:
             contains_dates=bool(re.search(r'\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b', chunk_content)),
             word_count=len(chunk_content.split()),
             char_count=len(chunk_content),
-            created_at=datetime.utcnow().isoformat()
+            created_at=datetime.utcnow().isoformat(),
+            chunk_type=section_info.get("section_type", "general"),
+            section_type=section_info.get("section_type")
         )

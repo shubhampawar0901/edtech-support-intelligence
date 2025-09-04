@@ -59,7 +59,7 @@ def create_database_tables():
         print(f"\n🏗️  Creating {len(Base.metadata.tables)} tables...")
 
         # Drop all tables first (in case of conflicts)
-        print("🗑️  Dropping existing tables if they exist...")
+        print("Dropping existing tables if they exist...")
         Base.metadata.drop_all(bind=engine)
 
         # Create all tables

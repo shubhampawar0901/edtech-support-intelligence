@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, Header
 import logging
 from app.utils.drive_client import build_drive_client
-from app.services.rag_pipeline.google_drive.drive_watch import register_changes_watch, stop_watch, fetch_and_process_changes
+from app.services.rag_pipeline.google_drive.drive_watch import register_changes_watch, stop_watch
 from app.webhook.gmail import router as gmail_router
 
 log = logging.getLogger(__name__)
@@ -45,9 +45,24 @@ async def webhook_drive(
     if body:
         log.info("webhook body: %s", body.decode("utf-8", errors="ignore"))
 
+    # Collect webhook headers for processing
+    webhook_headers = {
+        "x_goog_channel_id": x_goog_channel_id,
+        "x_goog_resource_state": x_goog_resource_state,
+        "x_goog_resource_id": x_goog_resource_id,
+        "x_goog_message_number": x_goog_message_number
+    }
+
     # first call after watch() is often "sync" – safe to ignore for processing
     if (x_goog_resource_state or "").lower() != "sync":
-        fetch_and_process_changes(drive())
+        try:
+            # Import here to avoid circular imports
+            from app.services.rag_pipeline.google_drive.drive_watch import fetch_and_process_changes
+
+            # Process changes asynchronously
+            await fetch_and_process_changes(drive(), webhook_headers)
+        except Exception as e:
+            log.error(f"Error processing webhook: {str(e)}")
 
     # Google only needs a quick 2xx
     return {"ok": True}
