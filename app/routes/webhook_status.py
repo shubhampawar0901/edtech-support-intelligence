@@ -149,7 +149,7 @@ async def test_webhook_connectivity() -> Dict[str, Any]:
     try:
         from app.utils.drive_client import build_drive_client
         
-        logger.info("🧪 Testing Google Drive API connectivity")
+        logger.info(" Testing Google Drive API connectivity")
         
         # Try to build drive client and make a simple API call
         drive = build_drive_client()

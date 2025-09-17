@@ -91,6 +91,7 @@ targeted_*.py
 final_*.py
 
 # Temporary files and scripts
+scripts/
 temp/
 tmp/
 scratch/

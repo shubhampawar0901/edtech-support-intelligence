@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     ENABLE_METRICS: bool = True
     METRICS_PORT: int = 8001
 
+    # Security Configuration
+    CORS_ALLOWED_ORIGINS: Optional[str] = None
+    TRUSTED_HOSTS: Optional[str] = None
+
     # Conversation Analysis Configuration
     USE_CONVERSATION_ANALYSIS: bool = False
     CONVERSATION_ANALYSIS_FALLBACK: bool = True

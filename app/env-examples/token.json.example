@@ -1,0 +1,13 @@
+{
+  "token": "your-oauth-access-token",
+  "refresh_token": "your-oauth-refresh-token",
+  "token_uri": "https://oauth2.googleapis.com/token",
+  "client_id": "your-google-client-id.apps.googleusercontent.com",
+  "client_secret": "your-google-client-secret",
+  "scopes": [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.modify"
+  ],
+  "expiry": "2025-12-31T23:59:59Z"
+}

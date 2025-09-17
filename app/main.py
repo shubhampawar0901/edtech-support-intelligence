@@ -4,9 +4,10 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 import time
 import logging
+import os
 
 from app.config import settings
-from app.core.connections import lifespan_manager, connection_manager
+from app.core.connections import lifespan_manager
 from app.webhook.router import router as webhook_router
 from app.api.endpoints import verification_router, health_router
 
@@ -15,7 +16,6 @@ from app.routes import classification, email, reports, dashboard, webhook_status
 
 # Import alert system
 from app.api.alert_routes import router as alert_router
-from app.services.alerts.alert_scheduler import alert_scheduler
 
 # Configure logging
 logging.basicConfig(
@@ -24,29 +24,41 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Create FastAPI application with comprehensive configuration and lifespan management
+# Create FastAPI application with production configuration
+docs_url = "/docs" if os.getenv("ENABLE_DOCS", "false").lower() == "true" else None
+redoc_url = "/redoc" if os.getenv("ENABLE_DOCS", "false").lower() == "true" else None
+openapi_url = "/openapi.json" if os.getenv("ENABLE_DOCS", "false").lower() == "true" else None
+
 app = FastAPI(
     title=settings.API_TITLE,
     description=settings.API_DESCRIPTION,
     version=settings.API_VERSION,
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    docs_url=docs_url,
+    redoc_url=redoc_url,
+    openapi_url=openapi_url,
     lifespan=lifespan_manager  # Handle startup/shutdown connections
 )
 
-# Security middleware
+# Security middleware - production configuration
+allowed_hosts = ["*"]
+if settings.TRUSTED_HOSTS:
+    allowed_hosts = [host.strip() for host in settings.TRUSTED_HOSTS.split(",")]
+
 app.add_middleware(
     TrustedHostMiddleware,
-    allowed_hosts=["*"]  # Configure appropriately for production
+    allowed_hosts=allowed_hosts
 )
 
-# CORS middleware
+# CORS middleware - production configuration
+cors_origins = ["*"]
+if settings.CORS_ALLOWED_ORIGINS:
+    cors_origins = [origin.strip() for origin in settings.CORS_ALLOWED_ORIGINS.split(",")]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Configure appropriately for production
+    allow_origins=cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -98,27 +110,3 @@ async def simple_health():
     """Simple health check endpoint"""
     return {"ok": True}
 
-# Root endpoint
-@app.get("/", tags=["Root"])
-async def root():
-    """Root endpoint with API information"""
-    return {
-        "name": settings.API_TITLE,
-        "version": settings.API_VERSION,
-        "description": settings.API_DESCRIPTION,
-        "docs_url": "/docs",
-        "health_check": "/health",
-        "detailed_health": "/health/",
-        "connections": {
-            "database": "MySQL (AWS RDS)",
-            "vector_store": "Qdrant Cloud",
-            "status": "Production Ready"
-        },
-        "endpoints": {
-            "rag_verification": "/api/v1/verify-support-response",
-            "classification": "/classification",
-            "email": "/email",
-            "webhooks": "/webhook",
-            "reports": "/reports"
-        }
-    }

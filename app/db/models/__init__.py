@@ -1,4 +1,4 @@
-﻿from .emails import Email
+from .emails import Email
 from .email_analysis import InboundEmailAnalysis, OutboundEmailAnalysis
 from .alerts import Alert
 from .daily_reports import DailyReport

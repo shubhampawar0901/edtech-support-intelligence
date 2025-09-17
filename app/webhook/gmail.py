@@ -12,6 +12,7 @@ from app.services.gmail.gmail_watch import (
 log = logging.getLogger(__name__)
 router = APIRouter()
 
+
 @router.post("/gmail")
 async def gmail_webhook(request: Request):
     """
@@ -25,7 +26,7 @@ async def gmail_webhook(request: Request):
         # Pub/Sub sends JSON data
         body = await request.json()
 
-        log.info("📬 Gmail webhook received")
+        log.info("Gmail webhook received")
         log.info(f"Headers: {headers}")
         log.info(f"Body: {body}")
 
@@ -38,6 +39,7 @@ async def gmail_webhook(request: Request):
     except Exception as e:
         log.error(f"Error processing Gmail webhook: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/gmail/register")
 async def register_gmail_webhook():
@@ -61,6 +63,7 @@ async def register_gmail_webhook():
         log.error(f"Failed to register Gmail watch: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.post("/gmail/stop")
 async def stop_gmail_webhook():
     """Stop Gmail push notifications"""
@@ -79,6 +82,7 @@ async def stop_gmail_webhook():
         log.error(f"Failed to stop Gmail watch: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @router.get("/gmail/message/{message_id}")
 async def get_gmail_message(message_id: str):
     """Get details of a specific Gmail message"""
@@ -93,6 +97,7 @@ async def get_gmail_message(message_id: str):
     except Exception as e:
         log.error(f"Failed to get message {message_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.get("/gmail/test")
 async def test_gmail_connection():

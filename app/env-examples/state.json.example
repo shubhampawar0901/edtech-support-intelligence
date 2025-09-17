@@ -1,0 +1,8 @@
+{
+  "start_page_token": "1",
+  "channel": {
+    "id": "your-webhook-channel-id",
+    "resourceId": "your-resource-id",
+    "expiration": 1757000031000
+  }
+}

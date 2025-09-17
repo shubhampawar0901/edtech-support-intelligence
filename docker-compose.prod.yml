@@ -1,0 +1,82 @@
+version: '3.8'
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    ports:
+      - "8000:8000"
+    environment:
+      - ENVIRONMENT=production
+      - WORKERS=4
+      - ENABLE_SCHEDULERS=false
+      - ENABLE_DOCS=false
+      - LOG_LEVEL=info
+    env_file:
+      - .env.prod
+    volumes:
+      - ./logs:/var/log/app
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    environment:
+      - ENVIRONMENT=production
+      - WORKERS=1
+      - ENABLE_SCHEDULERS=true
+      - ENABLE_DOCS=false
+      - LOG_LEVEL=info
+    env_file:
+      - .env.prod
+    volumes:
+      - ./logs:/var/log/app
+    restart: unless-stopped
+    command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8001"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 256M
+          cpus: '0.25'
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - ./logs:/var/log/nginx
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  logs:
+    driver: local

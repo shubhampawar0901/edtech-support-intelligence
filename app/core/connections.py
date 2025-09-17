@@ -5,6 +5,7 @@ Handles initialization and health checks for all external services.
 
 import asyncio
 import logging
+import os
 from typing import Optional, Dict, Any
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
@@ -36,7 +37,7 @@ class ConnectionManager:
         Returns:
             Dict with connection status for each service
         """
-        logger.info("🚀 Initializing production connections...")
+        logger.info("Initializing production connections...")
         
         results = {
             "database": False,
@@ -48,41 +49,44 @@ class ConnectionManager:
         try:
             results["database"] = await self._initialize_database()
         except Exception as e:
-            logger.error(f"❌ Database initialization failed: {e}")
-        
+            logger.error(f"Database initialization failed: {e}")
+
         # Initialize Qdrant Vector Store
         try:
             results["vector_store"] = await self._initialize_vector_store()
         except Exception as e:
-            logger.error(f"❌ Vector store initialization failed: {e}")
+            logger.error(f"Vector store initialization failed: {e}")
 
         # Initialize Google Drive Webhook
         try:
             results["google_drive_webhook"] = await self._initialize_google_drive_webhook()
         except Exception as e:
-            logger.error(f"❌ Google Drive webhook initialization failed: {e}")
+            logger.error(f"Google Drive webhook initialization failed: {e}")
 
-        # Start Google Drive Webhook Scheduler
-        try:
-            self._start_webhook_scheduler()
-            logger.info("✅ Google Drive webhook scheduler started")
-        except Exception as e:
-            logger.error(f"❌ Google Drive webhook scheduler failed to start: {e}")
+        # Start Google Drive Webhook Scheduler (only if enabled)
+        if os.getenv("ENABLE_SCHEDULERS", "true").lower() == "true":
+            try:
+                self._start_webhook_scheduler()
+                logger.info("Google Drive webhook scheduler started")
+            except Exception as e:
+                logger.error(f"Google Drive webhook scheduler failed to start: {e}")
+        else:
+            logger.info("Webhook scheduler disabled (ENABLE_SCHEDULERS=false)")
 
         # Only require database and vector store for core functionality
         core_connections = ["database", "vector_store"]
         self.connections_initialized = all(results[key] for key in core_connections)
         
         if self.connections_initialized:
-            logger.info("✅ All production connections initialized successfully")
+            logger.info(" All production connections initialized successfully")
         else:
-            logger.warning(f"⚠️  Some connections failed: {results}")
+            logger.warning(f"  Some connections failed: {results}")
         
         return results
     
     async def _initialize_database(self) -> bool:
         """Initialize MySQL database connection"""
-        logger.info("📊 Connecting to MySQL database...")
+        logger.info(" Connecting to MySQL database...")
         
         try:
             # Get the appropriate database URL
@@ -112,7 +116,7 @@ class ConnectionManager:
             # Test connection
             with self.db_engine.connect() as connection:
                 result = connection.execute(text("SELECT 1"))
-                logger.info("✅ MySQL database connected successfully")
+                logger.info(" MySQL database connected successfully")
             
             # Create session factory
             self.db_session_factory = sessionmaker(
@@ -124,7 +128,7 @@ class ConnectionManager:
             return True
             
         except Exception as e:
-            logger.error(f"❌ MySQL connection failed: {e}")
+            logger.error(f" MySQL connection failed: {e}")
             return False
     
     async def _initialize_vector_store(self) -> bool:
@@ -143,12 +147,12 @@ class ConnectionManager:
             
             # Test connection by listing collections
             collections = await self.vector_store.list_collections()
-            logger.info(f"✅ Qdrant connected with {len(collections)} collections: {collections}")
+            logger.info(f" Qdrant connected with {len(collections)} collections: {collections}")
             
             return True
             
         except Exception as e:
-            logger.error(f"❌ Qdrant connection failed: {e}")
+            logger.error(f" Qdrant connection failed: {e}")
             return False
 
     async def _initialize_google_drive_webhook(self) -> bool:
@@ -163,14 +167,14 @@ class ConnectionManager:
             success = await webhook_manager.initialize()
 
             if success:
-                logger.info("✅ Google Drive webhook initialized successfully")
+                logger.info(" Google Drive webhook initialized successfully")
                 return True
             else:
-                logger.warning("⚠️ Google Drive webhook initialization failed")
+                logger.warning(" Google Drive webhook initialization failed")
                 return False
 
         except Exception as e:
-            logger.error(f"❌ Google Drive webhook initialization failed: {e}")
+            logger.error(f" Google Drive webhook initialization failed: {e}")
             return False
 
     def _start_webhook_scheduler(self):
@@ -183,7 +187,7 @@ class ConnectionManager:
             webhook_scheduler.start_scheduler()
 
         except Exception as e:
-            logger.error(f"❌ Failed to start webhook scheduler: {e}")
+            logger.error(f"Failed to start webhook scheduler: {e}")
             raise
 
     async def health_check(self) -> Dict[str, Any]:
@@ -255,17 +259,17 @@ class ConnectionManager:
         if self.vector_store:
             try:
                 await self.vector_store.close()
-                logger.info("✅ Vector store connection closed")
+                logger.info(" Vector store connection closed")
             except Exception as e:
-                logger.error(f"❌ Error closing vector store: {e}")
+                logger.error(f" Error closing vector store: {e}")
         
         # Close database
         if self.db_engine:
             try:
                 self.db_engine.dispose()
-                logger.info("✅ Database connection closed")
+                logger.info(" Database connection closed")
             except Exception as e:
-                logger.error(f"❌ Error closing database: {e}")
+                logger.error(f" Error closing database: {e}")
         
         self.connections_initialized = False
     
@@ -295,55 +299,58 @@ async def lifespan_manager(app):
     This replaces the old startup/shutdown event handlers.
     """
     # Startup
-    logger.info("🚀 Application starting up...")
+    logger.info("Application starting up...")
     await connection_manager.initialize_connections()
 
     # Start daily report scheduler (temporarily disabled)
     # try:
     #     from app.services.scheduler.daily_scheduler import start_daily_scheduler
     #     await start_daily_scheduler()
-    #     logger.info("📅 Daily report scheduler started successfully")
+    #     logger.info("Daily report scheduler started successfully")
     # except Exception as e:
-    #     logger.error(f"❌ Failed to start daily scheduler: {str(e)}")
+    #     logger.error(f"Failed to start daily scheduler: {str(e)}")
     #     # Don't fail startup if scheduler fails
 
-    # Start alert scheduler
-    try:
-        from app.services.alerts.alert_scheduler import alert_scheduler
-        await alert_scheduler.start()
-        logger.info("🚨 Alert scheduler started successfully")
-    except Exception as e:
-        logger.error(f"❌ Failed to start alert scheduler: {str(e)}")
-        # Don't fail startup if scheduler fails
+    # Start alert scheduler (only if enabled)
+    if os.getenv("ENABLE_SCHEDULERS", "true").lower() == "true":
+        try:
+            from app.services.alerts.alert_scheduler import alert_scheduler
+            await alert_scheduler.start()
+            logger.info("Alert scheduler started successfully")
+        except Exception as e:
+            logger.error(f"Failed to start alert scheduler: {str(e)}")
+            # Don't fail startup if scheduler fails
+    else:
+        logger.info("Alert scheduler disabled (ENABLE_SCHEDULERS=false)")
 
     yield
 
     # Shutdown
-    logger.info("🛑 Application shutting down...")
+    logger.info("Application shutting down...")
 
     # Stop daily report scheduler (temporarily disabled)
     # try:
     #     from app.services.scheduler.daily_scheduler import stop_daily_scheduler
     #     await stop_daily_scheduler()
-    #     logger.info("📅 Daily report scheduler stopped successfully")
+    #     logger.info("Daily report scheduler stopped successfully")
     # except Exception as e:
-    #     logger.error(f"❌ Failed to stop daily scheduler: {str(e)}")
+    #     logger.error(f"Failed to stop daily scheduler: {str(e)}")
 
     # Stop alert scheduler
     try:
         from app.services.alerts.alert_scheduler import alert_scheduler
         await alert_scheduler.stop()
-        logger.info("🚨 Alert scheduler stopped successfully")
+        logger.info("Alert scheduler stopped successfully")
     except Exception as e:
-        logger.error(f"❌ Failed to stop alert scheduler: {str(e)}")
+        logger.error(f"Failed to stop alert scheduler: {str(e)}")
 
     # Stop webhook scheduler
     try:
         from app.services.rag_pipeline.google_drive.webhook_scheduler import webhook_scheduler
         webhook_scheduler.stop_scheduler()
-        logger.info("📡 Webhook scheduler stopped successfully")
+        logger.info("Webhook scheduler stopped successfully")
     except Exception as e:
-        logger.error(f"❌ Failed to stop webhook scheduler: {str(e)}")
+        logger.error(f"Failed to stop webhook scheduler: {str(e)}")
 
     await connection_manager.close_connections()
 
