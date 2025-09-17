@@ -133,3 +133,9 @@ Pipfile.lock
 
 # Python project files (development)
 pyproject.toml
+
+# Root level development scripts (should not be in production)
+check_database.py
+refresh_gmail_token.py
+send_test_emails.py
+monitor_test_results.py
